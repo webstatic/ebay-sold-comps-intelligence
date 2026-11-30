@@ -54,9 +54,26 @@ Money rounding is explicit **ROUND_HALF_UP** (`src/ebay_comps.py::_round_money`)
   Two traps: `proxyConfiguration.proxyCountries` pining is **not honoured** (a `GB`-pinned run exited in
   the US), and asking for `RESIDENTIAL` on an account where it is not enabled produces **no error** — it
   just uses the datacenter pool. Verify the exit ASN, never the tier name.
-- **Shipped behaviour today:** a live query returns `SUCCEEDED` in ~1.3–3.6 s with
-  `blocked_by_challenge: true`, `0` rows and `$0` charged. Real rows need an egress eBay accepts — a
-  **US/UK residential exit is the one configuration still untested** — or eBay's official Browse API. That is an upstream access property,
+
+- **What we then tried in code (`0.2`), and what it proved.** The theory was that the refusal was a
+  request-shape problem, so the transport grew a persisted per-host session with a homepage cookie
+  warm-up, an 8-profile TLS matrix including an explicit HTTP/1.1 fallback, and a `m.ebay.com` → `_rss=1`
+  URL ladder with a real RSS parser. **It was not a request-shape problem:** the byte-identical 1,896 B
+  Akamai page came back from every profile, with cookies, over HTTP/1.1, on `m.ebay.com` and as `_rss=1`.
+  That makes egress the only variable, so we are not going to re-rotate fingerprints here. A blocked run
+  now takes ~15 s instead of ~1.5 s and still costs `$0`.
+- **Error vocabulary you will actually see:** `error` is one of `blocked_by_challenge`,
+  `blocked_<profile>` (e.g. `blocked_firefox_h1`) or `signin_wall_redirect`. Only the last one means you
+  got past Akamai and eBay wants a signed-in session — in that case pass the optional `sessionCookie`
+  input. It has never been observed from our egress, so treat it as a hypothesis, not a fact.
+- **Do not plan on eBay's official API for sold data.** eBay decommissioned the entire Finding API —
+  including `findCompletedItems`, the only call that returned sold items — on 2025-02-05
+  (<https://developer.ebay.com/devzone/finding/callref/findCompletedItems.html>). Browse returns active
+  listings only, and `Marketplace Insights` (the sold-history API) is eligibility-restricted. Scraping with
+  the right egress is the only sold-comps path this Actor has.
+- **Shipped behaviour today:** a live query returns `SUCCEEDED` in ~15 s on Actor `0.2` (was ~1.3–3.6 s on `0.1.x`) with
+  `blocked_by_challenge: true`, `0` rows and `$0` charged. Real rows need an egress eBay accepts; a
+  **US/UK residential exit is the one configuration still untested.** That is an upstream access property,
   not a parser bug — and the 403 body contains no `s-card` markup, so nothing can be invented from it,
   which is precisely what the fixture test asserts.
 
