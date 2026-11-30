@@ -1,0 +1,21 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "eBay Sold Comps & Valuation Output",
+  "properties": {
+    "soldComps": {
+      "type": "string",
+      "title": "Sold Comps Dataset",
+      "template": "{{links.apiDefaultDatasetUrl}}/items"
+    },
+    "valuationSummaries": {
+      "type": "string",
+      "title": "Per-Query Sell-Through & Buyback Valuation Summaries",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/VALUATION_SUMMARIES"
+    },
+    "runSummary": {
+      "type": "string",
+      "title": "Run & Billing Summary",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/SUMMARY"
+    }
+  }
+}

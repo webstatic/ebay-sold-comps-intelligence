@@ -1,0 +1,19 @@
+{
+  "actorSpecification": 1,
+  "name": "ebay-sold-comps-intelligence",
+  "title": "eBay Sold Comps, Sell-Through & Buyback Pricing Intelligence",
+  "description": "Analyze completed eBay sold listings across 10 regional marketplaces with landed shipping totals, 5-stage accessory and parts filtering, IQR outlier detection, 90-day sell-through velocity, and target-ROI max buyback ceilings. Pay-per-event $2.00/1,000 sold items; empty queries cost $0.",
+  "version": "0.1",
+  "buildTag": "latest",
+  "minMemoryMbytes": 256,
+  "defaultMemoryMbytes": 1024,
+  "maxMemoryMbytes": 4096,
+  "usesStandbyMode": false,
+  "dockerfile": "./Dockerfile",
+  "readme": "../README.md",
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "storages": {
+    "dataset": "./dataset_schema.json"
+  }
+}

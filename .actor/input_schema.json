@@ -1,0 +1,120 @@
+{
+  "title": "eBay Sold Comps, Sell-Through & Buyback Pricing Input",
+  "description": "Provide product keywords (SKUs, models, UPCs) or search URLs to compute landed sold comps, purity tags, sell-through rates, and buyback ceilings.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "queries": {
+      "title": "Search Queries",
+      "type": "array",
+      "description": "Product names, model numbers, or UPCs to evaluate against completed sold listings.",
+      "editor": "stringList",
+      "prefill": [
+        "Nintendo Switch OLED Console",
+        "Sony WH-1000XM5 Headphones"
+      ],
+      "default": [
+        "Nintendo Switch OLED Console"
+      ]
+    },
+    "searchUrls": {
+      "title": "Direct eBay Search URLs (Optional)",
+      "type": "array",
+      "description": "Optional pre-filtered eBay catalog URLs.",
+      "editor": "requestListSources",
+      "default": []
+    },
+    "marketplace": {
+      "title": "eBay Marketplace",
+      "type": "string",
+      "description": "Regional eBay marketplace domain and currency.",
+      "enum": [
+        "EBAY_US",
+        "EBAY_UK",
+        "EBAY_DE",
+        "EBAY_CA",
+        "EBAY_AU",
+        "EBAY_FR",
+        "EBAY_IT",
+        "EBAY_ES",
+        "EBAY_NL",
+        "EBAY_IE"
+      ],
+      "default": "EBAY_US"
+    },
+    "condition": {
+      "title": "Item Condition Filter",
+      "type": "string",
+      "description": "Filter listings by standard item condition category.",
+      "enum": [
+        "ANY",
+        "NEW",
+        "OPEN_BOX",
+        "USED",
+        "FOR_PARTS"
+      ],
+      "default": "ANY"
+    },
+    "maxSoldItemsPerQuery": {
+      "title": "Max Sold Comps Per Query",
+      "type": "integer",
+      "description": "Maximum completed sold listings to return per query (10 to 240).",
+      "minimum": 10,
+      "maximum": 240,
+      "default": 60
+    },
+    "onlyCleanComps": {
+      "title": "Emit & Bill Only Clean Comps",
+      "type": "boolean",
+      "description": "When true, accessory-only, parts-only, bundle, price-range, and unconfirmed-offer rows are excluded before dataset output and billing.",
+      "default": false
+    },
+    "feeRatePct": {
+      "title": "Marketplace Fee Rate (%)",
+      "type": "number",
+      "description": "Estimated seller fee percentage used to calculate net payout and max buyback ceiling (default 13.25%).",
+      "minimum": 0,
+      "maximum": 50,
+      "default": 13.25
+    },
+    "targetRoiPct": {
+      "title": "Target Resale ROI (%)",
+      "type": "number",
+      "description": "Target return on purchase cost used to calculate recommended_max_buy_price.",
+      "minimum": 0,
+      "maximum": 200,
+      "default": 25.0
+    },
+    "maxConcurrency": {
+      "title": "Max Parallel Queries",
+      "type": "integer",
+      "description": "Number of queries processed concurrently (1 to 20).",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 4
+    },
+    "timeoutSecs": {
+      "title": "Per-Request Timeout (Seconds)",
+      "type": "integer",
+      "description": "HTTP timeout per catalog page request (5 to 45 seconds).",
+      "minimum": 5,
+      "maximum": 45,
+      "default": 20
+    },
+    "debugSaveRawHtml": {
+      "title": "Debug: Save Raw Fetched HTML",
+      "type": "boolean",
+      "description": "Saves each fetched catalog page to the key-value store as RAW_HTML_00_sold_p1 / RAW_HTML_00_active_p1 for DOM diagnostics. Off by default; does not change billing.",
+      "default": false
+    },
+    "proxyConfiguration": {
+      "title": "Network Configuration",
+      "type": "object",
+      "description": "Standard Apify network routing configuration for catalog requests.",
+      "editor": "proxy",
+      "default": {
+        "useApifyProxy": true
+      }
+    }
+  }
+}

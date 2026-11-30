@@ -1,0 +1,81 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "required": [
+      "query",
+      "marketplace",
+      "item_id",
+      "title",
+      "comp_purity",
+      "is_clean_comp"
+    ],
+    "properties": {
+      "query": { "type": "string" },
+      "marketplace": { "type": "string" },
+      "currency": { "type": "string" },
+      "item_id": { "type": ["string", "null"] },
+      "title": { "type": "string" },
+      "item_url": { "type": ["string", "null"] },
+      "image_url": { "type": ["string", "null"] },
+      "condition_label": { "type": ["string", "null"] },
+      "listing_format": { "type": ["string", "null"] },
+      "sold_date_raw": { "type": ["string", "null"] },
+      "sold_date_iso": { "type": ["string", "null"] },
+      "sold_price": { "type": ["number", "null"] },
+      "shipping_price": { "type": ["number", "null"] },
+      "total_landed_price": { "type": ["number", "null"] },
+      "final_price_known": { "type": "boolean" },
+      "comp_purity": { "type": "string" },
+      "is_clean_comp": { "type": "boolean" },
+      "is_iqr_outlier": { "type": "boolean" },
+      "query_clean_median_price": { "type": ["number", "null"] },
+      "query_sell_through_90d_pct": { "type": ["number", "null"] },
+      "query_liquidity_grade": { "type": ["string", "null"] },
+      "query_recommended_max_buy": { "type": ["number", "null"] },
+      "blocked_by_challenge": { "type": "boolean" },
+      "error": { "type": ["string", "null"] }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Sold Comps & Buyback Intelligence",
+      "transformation": {
+        "fields": [
+          "query",
+          "title",
+          "condition_label",
+          "sold_price",
+          "shipping_price",
+          "total_landed_price",
+          "comp_purity",
+          "is_iqr_outlier",
+          "sold_date_iso",
+          "query_clean_median_price",
+          "query_sell_through_90d_pct",
+          "query_recommended_max_buy",
+          "item_url"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "query": { "label": "Query", "format": "text" },
+          "title": { "label": "Sold Listing Title", "format": "text" },
+          "condition_label": { "label": "Condition", "format": "text" },
+          "sold_price": { "label": "Sold Price", "format": "number" },
+          "shipping_price": { "label": "Shipping", "format": "number" },
+          "total_landed_price": { "label": "Landed Total", "format": "number" },
+          "comp_purity": { "label": "Purity Gate", "format": "text" },
+          "is_iqr_outlier": { "label": "IQR Outlier", "format": "boolean" },
+          "sold_date_iso": { "label": "Sold Date", "format": "text" },
+          "query_clean_median_price": { "label": "Clean Median", "format": "number" },
+          "query_sell_through_90d_pct": { "label": "90d Sell-Through %", "format": "number" },
+          "query_recommended_max_buy": { "label": "Max Buy Ceiling", "format": "number" },
+          "item_url": { "label": "Listing URL", "format": "link" }
+        }
+      }
+    }
+  }
+}

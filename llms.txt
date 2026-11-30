@@ -1,0 +1,94 @@
+# eBay Sold Comps, Sell-Through & Buyback Pricing (`mycelia/ebay-sold-comps-intelligence`)
+
+> Completed eBay **sold** listings parsed over plain async HTTP (no browser): landed price
+> (`sold_price + shipping_price`), a 5-gate purity classifier that keeps empty boxes / parts / lots /
+> price-ranges / Best-Offer asks out of your median, Tukey IQR outlier tagging, 90-day sell-through
+> velocity, and a target-ROI **max buyback ceiling**. Pay-per-event: `$2.00` per 1,000 sold comps.
+
+## Identity
+
+- Apify Actor slug: `mycelia/ebay-sold-comps-intelligence`
+- Apify Actor ID: `iqIo5DcNhy0sBSUZs` (version `0.1`, build `latest`)
+- Listing: https://apify.com/mycelia/ebay-sold-comps-intelligence
+- MCP endpoint (add to any agent): `https://mcp.apify.com/?tools=mycelia/ebay-sold-comps-intelligence`
+- LLM-native listing (append `.md`): https://apify.com/mycelia/ebay-sold-comps-intelligence.md
+- Token-free machine-readable input schema: `GET https://api.apify.com/v2/acts/mycelia~ebay-sold-comps-intelligence/builds/default`
+- Published example Tasks (one click each; append `.md` for the machine-readable rendition):
+  - eBay sold comps + max buyback price calculator — <https://apify.com/mycelia/ebay-sold-comps-intelligence/examples/ebay-sold-comps-and-max-buyback-price-calculator>
+  - Used-electronics sell-through rate & price bands — <https://apify.com/mycelia/ebay-sold-comps-intelligence/examples/used-electronics-sell-through-rate-and-price-bands>
+  - Clean sold comps for collectibles & TCG — <https://apify.com/mycelia/ebay-sold-comps-intelligence/examples/collectibles-and-tcg-clean-ebay-sold-comps>
+- Source / showcase repo: https://github.com/webstatic/ebay-sold-comps-intelligence
+- License: MIT (see `LICENSE`)
+
+## Pricing (pay-per-event)
+
+- `sold-comp-item` = `$0.002` per emitted sold-listing row → **$2.00 / 1,000**.
+- `apify-actor-start` = `$0.00005`. Apify margin 20%.
+- **A query that eBay blocks or fails is never charged.** Blocked queries set
+  `blocked_by_challenge: true` and produce `0` rows for `$0`.
+- `onlyCleanComps: true` drops purity-flagged rows *before* dataset write **and** before billing.
+- Invariant: `Actor.push_data(row)` executes **before** `Actor.charge(...)`, so a billing failure can
+  never cost a customer data they paid for. `SUMMARY.charged_events == items_pushed` is asserted.
+
+## Input (summary)
+
+| Field | Default | Purpose |
+|---|---|---|
+| `queries` | — | Product names / models / UPCs |
+| `searchUrls` | — | Pre-filtered eBay catalog URLs |
+| `marketplace` | `EBAY_US` | `EBAY_UK`/`DE`/`CA`/`AU`/`FR`/`IT`/`ES`/`NL`/`IE` (10 total) |
+| `condition` | `ANY` | `NEW`/`OPEN_BOX`/`USED`/`FOR_PARTS` (eBay condition IDs) |
+| `maxSoldItemsPerQuery` | `60` | 10–240 |
+| `onlyCleanComps` | `false` | Emit & bill only `clean_comp` rows |
+| `feeRatePct` | `13.25` | Seller fee for net-payout math (plus fixed `$0.40`) |
+| `targetRoiPct` | `25.0` | ROI used for `recommended_max_buy_price` |
+| `proxyConfiguration` | Apify proxy | Network routing for catalog requests |
+
+```json
+{ "queries": ["Nintendo Switch OLED Console"], "condition": "USED", "onlyCleanComps": true, "targetRoiPct": 25 }
+```
+
+## Output (summary)
+
+One dataset row per sold listing: `query`, `marketplace`, `currency`, `item_id`, `title`, `item_url`,
+`condition_label`, `listing_format`, `sold_date_raw`, `sold_date_iso`, `sold_price`, `shipping_price`,
+`total_landed_price`, `final_price_known`, `comp_purity`, `is_clean_comp`, `is_iqr_outlier`,
+`query_clean_median_price`, `query_sell_through_90d_pct`, `query_liquidity_grade`,
+`query_recommended_max_buy`, `blocked_by_challenge`, `error`.
+
+`comp_purity` ∈ `clean_comp`, `accessory_or_box_only`, `parts_or_broken`, `lot_bundle`,
+`variation_price_range`, `best_offer_hidden_price` — the classifier is **query-aware**: a query that
+itself asks for `"Empty Box"` or `"For Parts"` keeps those rows as clean comps.
+
+KV records: `VALUATION_SUMMARIES` (per query: `landed_price_p10|p25|median|p75|p90`,
+`purity_breakdown`, `active_supply_count`, `observed_window_days`, `sales_per_day`,
+`sell_through_90d_pct`, `liquidity_grade` `A_HIGH`→`D_SLOW`, `est_net_payout_after_fees`,
+`recommended_max_buy_price`) and `SUMMARY` (`items_pushed`, `charged_events`, `blocked_queries`).
+
+## Measured status — read this before the first run
+
+- **Unit suite:** 10 tests, offline, deterministic (`python -m unittest discover -s tests -p "test_*.py"`).
+  The parser contract is pinned against `tests/fixtures/ebay_sold_search_sample_us.html` (modern
+  `s-card` sold DOM) and `tests/fixtures/ebay_sch_403_errorpage_live_2026-12-01.html` (a **real
+  response captured from a cloud run**).
+- **eBay refuses non-household egress.** Every `/sch/` request from the four routes we could test
+  returns a `403` "Error Page | eBay" (Akamai reference-id page, ~1.9 KB), while
+  `https://ipinfo.io/json` through the *same* Apify proxy returns `200`:
+  1. local ISP (Thai residential, e.g. `182.52.237.99`), 2. Apify cloud with no proxy,
+  3. Apify Proxy pool (measured exit ASNs: `AS49532 Eonix` Frankfurt, `AS36352 ColoCrossing/HostPapa`,
+     `AS264850 TODAS LAS REDES` — i.e. datacenter ranges), 4. a third-party US server-side fetcher.
+- Consequence, as shipped today: a live query returns `blocked_by_challenge: true`, `0` rows,
+  `$0` charged, `SUCCEEDED`, ~1.3–3.6 s. **Real rows require residential egress** (an enabled
+  residential proxy tier) or eBay's official Browse API. This is an upstream access property, not a
+  parser defect: the 403 body never contains `s-card` markup, so no rows can be invented from it —
+  which is exactly what the fixture test asserts.
+- Debug knob: `debugSaveRawHtml: true` stores each fetched page as `RAW_HTML_<query>_<n>_<stage>` (e.g.
+  `RAW_HTML_00_0_sold_p1`) in the run's key-value store, so any block/failure can be inspected without
+  redeploying.
+
+## Full resources
+
+- README (usage, quick start, MCP config, limits): [README.md](README.md)
+- Schemas: [.actor/input_schema.json](.actor/input_schema.json), [.actor/dataset_schema.json](.actor/dataset_schema.json), [.actor/output_schema.json](.actor/output_schema.json)
+- Source: [src/ebay_comps.py](src/ebay_comps.py), [src/main.py](src/main.py)
+- Apify listing: https://apify.com/mycelia/ebay-sold-comps-intelligence
