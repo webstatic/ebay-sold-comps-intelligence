@@ -45,10 +45,13 @@ Money rounding is explicit **ROUND_HALF_UP** (`src/ebay_comps.py::_round_money`)
   — a **real response captured from a cloud run**, not a hand-written mock.
 - **eBay refuses non-household egress.** Every `/sch/` request we sent returned `403`
   "Error Page | eBay" (Akamai `reference-id`, ~1.9 KB) from all four routes we could test: local ISP,
-  Apify cloud with no proxy, the **Apify Proxy pool** (measured exit ASNs `AS49532 Eonix` in Frankfurt,
-  `AS36352 ColoCrossing/HostPapa`, `AS264850 TODAS LAS REDES` — datacenter ranges), and a third-party
-  US server-side fetcher. `https://ipinfo.io/json` fetched through the *same* proxy returned `200`, so
-  the proxy path itself works; eBay simply refuses datacenter ASNs.
+  Apify cloud with no proxy, the **Apify Proxy pool** (`BASIC`, `EXTENDED` and `RESIDENTIAL` — all three
+  exited on datacenter ASNs: `AS49532 Eonix` Frankfurt, `AS36352 ColoCrossing`/`HostPapa`,
+  `AS264850 TODAS LAS REDES`; requesting `RESIDENTIAL` on an account without residential enabled silently
+  falls back to the datacenter pool, so the egress must be verified, not assumed), and a third-party
+  US server-side fetcher. eBay **UK and DE** hosts refuse identically — not a US-only rule.
+  `https://ipinfo.io/json` fetched through the *same* proxy returned `200`, so the proxy path works;
+  eBay simply refuses those ASNs.
 - **Shipped behaviour today:** a live query returns `SUCCEEDED` in ~1.3–3.6 s with
   `blocked_by_challenge: true`, `0` rows and `$0` charged. Real rows require **residential egress**
   (enabled residential proxy tier) or eBay's official Browse API. That is an upstream access property,
