@@ -43,18 +43,20 @@ Money rounding is explicit **ROUND_HALF_UP** (`src/ebay_comps.py::_round_money`)
   (modern `s-card` sold DOM) and
   [`tests/fixtures/ebay_sch_403_errorpage_live_2026-12-01.html`](tests/fixtures/ebay_sch_403_errorpage_live_2026-12-01.html)
   — a **real response captured from a cloud run**, not a hand-written mock.
-- **eBay refuses non-household egress.** Every `/sch/` request we sent returned `403`
-  "Error Page | eBay" (Akamai `reference-id`, ~1.9 KB) from all four routes we could test: local ISP,
-  Apify cloud with no proxy, the **Apify Proxy pool** (`BASIC`, `EXTENDED` and `RESIDENTIAL` — all three
-  exited on datacenter ASNs: `AS49532 Eonix` Frankfurt, `AS36352 ColoCrossing`/`HostPapa`,
-  `AS264850 TODAS LAS REDES`; requesting `RESIDENTIAL` on an account without residential enabled silently
-  falls back to the datacenter pool, so the egress must be verified, not assumed), and a third-party
-  US server-side fetcher. eBay **UK and DE** hosts refuse identically — not a US-only rule.
-  `https://ipinfo.io/json` fetched through the *same* proxy returned `200`, so the proxy path works;
-  eBay simply refuses those ASNs.
+- **eBay's edge refused every route we could reach.** `/sch/` (and even `https://www.ebay.com/`)
+  answered `403 "Error Page | eBay"` (Akamai `reference-id`, ~1.9 KB) from: a residential ISP exit
+  (`182.52.237.99`, `AS23969 TOT`, Thailand — so this is **not** a datacenter-only rule), Apify cloud
+  without a proxy, the Apify Proxy pool at `BASIC`/`EXTENDED`/`RESIDENTIAL` (every measured exit was a
+  datacenter range: `AS49532 Eonix` Frankfurt, `AS36352 ColoCrossing` Los Angeles/Dallas,
+  `AS264850 TODAS LAS REDES` New York), eBay **UK and DE** hosts (identical refusal), and a third-party
+  US server-side reader, which forwarded the same 403. `https://ipinfo.io/json` through the *same* proxy
+  returns `200`, so the proxy path works and eBay is refusing something about how we look.
+  Two traps: `proxyConfiguration.proxyCountries` pining is **not honoured** (a `GB`-pinned run exited in
+  the US), and asking for `RESIDENTIAL` on an account where it is not enabled produces **no error** — it
+  just uses the datacenter pool. Verify the exit ASN, never the tier name.
 - **Shipped behaviour today:** a live query returns `SUCCEEDED` in ~1.3–3.6 s with
-  `blocked_by_challenge: true`, `0` rows and `$0` charged. Real rows require **residential egress**
-  (enabled residential proxy tier) or eBay's official Browse API. That is an upstream access property,
+  `blocked_by_challenge: true`, `0` rows and `$0` charged. Real rows need an egress eBay accepts — a
+  **US/UK residential exit is the one configuration still untested** — or eBay's official Browse API. That is an upstream access property,
   not a parser bug — and the 403 body contains no `s-card` markup, so nothing can be invented from it,
   which is precisely what the fixture test asserts.
 
