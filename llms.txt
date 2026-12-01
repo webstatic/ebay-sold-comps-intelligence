@@ -1,6 +1,6 @@
 # eBay Sold Comps, Sell-Through & Buyback Pricing (`mycelia/ebay-sold-comps-intelligence`)
 
-> Completed eBay **sold** listings parsed over plain async HTTP (no browser): landed price
+> Completed eBay **sold** listings parsed over plain async HTTP (`fetchEngine: "http"`, default; `fetchEngine: "browser"` also available): landed price
 > (`sold_price + shipping_price`), a 5-gate purity classifier that keeps empty boxes / parts / lots /
 > price-ranges / Best-Offer asks out of your median, Tukey IQR outlier tagging, 90-day sell-through
 > velocity, and a target-ROI **max buyback ceiling**. Pay-per-event: `$2.00` per 1,000 sold comps.
@@ -67,7 +67,7 @@ KV records: `VALUATION_SUMMARIES` (per query: `landed_price_p10|p25|median|p75|p
 
 ## Measured status — read this before the first run
 
-- **Unit suite:** 10 tests, offline, deterministic (`python -m unittest discover -s tests -p "test_*.py"`).
+- **Unit suite:** 21 tests, offline, deterministic (`python -m unittest discover -s tests -p "test_*.py"`).
   The parser contract is pinned against `tests/fixtures/ebay_sold_search_sample_us.html` (modern
   `s-card` sold DOM) and `tests/fixtures/ebay_sch_403_errorpage_live_2026-12-01.html` (a **real
   response captured from a cloud run**).
@@ -76,28 +76,38 @@ KV records: `VALUATION_SUMMARIES` (per query: `landed_price_p10|p25|median|p75|p
   `https://www.ebay.com/` returns **`200`** (400 KB of real `s-card` markup) and `/itm/...` returns a served
   **`404`** — so the rule is endpoint-specific (search listings + the completed/sold filter), not "all of eBay".
 - **What has already been ruled out, with measurements.** Egress: the free proxy pool (datacenter
-  `AS49532`/`AS264850`/`AS36352`), a Thai ISP exit, and **US residential** (`AS7922 Comcast`, Frontier).
-  Residential is *not* the unlock: from it `/` returns `200` and `/sch/` still returns the same `403`.
-  Profiles: Chrome **and** Firefox fail identically. Cookies: the same-session warm-up fetches `/` with
-  `200` first, so the search request carries fresh first-party cookies anyway. Also ruled out: HTTP/1.1 vs
-  HTTP/2, `m.ebay.com`, `&_rss=1`, `/sch/ebay.ajax`. The 403 page ships an Akamai **bot-sensor script** —
-  it expects JavaScript.
+  `AS49532`/`AS264850`/`AS36352`), a Thai ISP exit, and **US residential** (`AS7922 Comcast`, Frontier,
+  `AS11426 Charter`). Residential is *not* the unlock: from it `/` returns `200` and `/sch/` still returns
+  the same `403`. Profiles: Chrome **and** Firefox fail identically. Cookies: the same-session warm-up fetches
+  `/` with `200` first, so the search request carries fresh first-party cookies anyway. Also ruled out:
+  HTTP/1.1 vs HTTP/2, `m.ebay.com`, `&_rss=1`, `/sch/ebay.ajax`. The 403 page ships an Akamai **bot-sensor
+  script** — it expects JavaScript.
+- **A real browser is shipped, and it is not the unlock either.** `fetchEngine: "browser"` runs headless
+  Chrome (branded `chrome` first, bundled chromium as fallback) and blocks images/media/fonts to keep proxy
+  bandwidth down. On verified US residential it launched `chrome@158.0.8127.88` and
+  `/sch/i.html?…LH_Sold=1…` still returned **`403`** — the same 1,899 B error page, no `s-item`/`s-card`,
+  `0` rows, `$0` charged (run `QQSuhHXqgCNnJ1TMm`). The *active-listings* URL is `403` from Apify residential
+  as well, while a genuine consumer residential exit serves it as `200`: `/sch/` is egress-reputation-dependent
+  in addition to endpoint-specific.
 - **Proxy keys.** Apify honours `apifyProxyGroups` / `apifyProxyCountry` only; `proxyCountries`, `groups`
   and friends are silently ignored and hand back the datacenter pool **with no error**. Residential is
   accepted on the free tier (billed per GB). The Actor keeps the free pool as its default so you are not
   billed bandwidth for a `0`-row result, and `maxFetchProfiles` caps how many profiles a run tries
   (2 on residential).
 - **Error vocabulary you will actually see:** `blocked_by_challenge`, `blocked_<profile>`
-  (e.g. `blocked_chrome`) or `signin_wall_redirect`. Only the last one means eBay asked for a signed-in
-  session — then pass the optional `sessionCookie` input. It has never been observed in the field.
+  (e.g. `blocked_chrome`), `blocked_browser_chrome` / `blocked_browser_chromium` (`SUMMARY.browser_launches`
+  records which browser actually ran) or `signin_wall_redirect`. Only the last one means eBay asked for a
+  signed-in session — then pass the optional `sessionCookie` input. It has been observed once, from a local
+  branded-Chrome fetch of the sold URL (`https://signin.ebay.com/ws/eBayISAPI.dll?SignIn…&sgfl=srch`); it
+  parses as `0` rows, never as data.
 - **No eBay API for sold data.** The Finding API - `findCompletedItems`, the only sold-items call - was
   decommissioned on 2025-02-05
   (<https://developer.ebay.com/devzone/finding/callref/findCompletedItems.html>); Browse returns active
   listings only, and `Marketplace Insights` is eligibility-restricted.
-- **Shipped behaviour today:** a live query returns `SUCCEEDED` in ~8.6 s with `blocked_by_challenge: true`,
-  `0` rows and `$0` charged. That is an upstream bot-management property, not a parser bug — the 403 body
-  contains no `s-card` markup, so nothing can be invented from it, which is precisely what the fixture test
-  asserts.
+- **Shipped behaviour today:** a live query returns `SUCCEEDED` with `blocked_by_challenge: true` (http
+  engine, ~4–9 s) or `blocked_browser_chrome` (`fetchEngine: "browser"`, ~37 s, ~1 MB `netRxBytes`), `0` rows
+  and `$0` charged. That is an upstream bot-management property, not a parser bug — the 403 body contains no
+  `s-card` markup, so nothing can be invented from it, which is precisely what the fixture test asserts.
 - Debug knob: `debugSaveRawHtml: true` stores each fetched page as `RAW_HTML_<query>_<n>_<stage>` (e.g.
   `RAW_HTML_00_0_sold_p1`) in the run's key-value store, so any block/failure can be inspected without
   redeploying.

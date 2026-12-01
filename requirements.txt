@@ -2,3 +2,6 @@ apify>=3.0.0,<5.0.0
 curl_cffi>=0.14.0,<1.0.0
 beautifulsoup4>=4.12.3,<5.0.0
 lxml>=5.2.0,<6.0.0
+# Must match the Chromium pre-baked in the .actor/Dockerfile base tag (apify/actor-python-playwright:3.12-1.64.1);
+# an unpinned upgrade makes playwright hunt for a chromium-<rev> directory that is not in the image.
+playwright==1.64.1

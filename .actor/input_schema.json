@@ -96,10 +96,35 @@
     "timeoutSecs": {
       "title": "Per-Request Timeout (Seconds)",
       "type": "integer",
-      "description": "HTTP timeout per catalog page request (5 to 45 seconds).",
+      "description": "Timeout per catalog page request (5 to 45 seconds). Applies to both engines.",
       "minimum": 5,
       "maximum": 45,
-      "default": 20
+      "default": 25
+    },
+    "fetchEngine": {
+      "title": "Fetch Engine (HTTP vs Browser)",
+      "type": "string",
+      "description": "Transport engine: 'http' is fast async HTTP (no JavaScript); 'browser' runs headless Chromium so page JavaScript executes, which is what eBay's bot sensor on /sch/ asks for. Browser mode is slower and uses more bandwidth, so it is not the default; combine it with apifyProxyGroups=RESIDENTIAL.",
+      "enum": [
+        "http",
+        "browser"
+      ],
+      "default": "http"
+    },
+    "maxFetchProfiles": {
+      "title": "Max Browser Profiles to Try (Residential bandwidth cap)",
+      "type": "integer",
+      "description": "How many browser/TLS profiles to try per page before giving up. Lower it to cut residential proxy bandwidth; higher it if eBay's edge rejects the leading profiles. Defaults to 2 on residential, all 8 otherwise.",
+      "minimum": 1,
+      "maximum": 8,
+      "default": 2
+    },
+    "sessionCookie": {
+      "title": "Optional eBay Session Cookie",
+      "type": "string",
+      "description": "Optional Cookie header string from a signed-in eBay browser session if regional completed-listings pages redirect guests to signin.ebay.com. Never logged.",
+      "editor": "textfield",
+      "default": ""
     },
     "debugSaveRawHtml": {
       "title": "Debug: Save Raw Fetched HTML",

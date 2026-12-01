@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from typing import Any
 
 from apify import Actor
 
 from . import ACTOR_VERSION
-from .ebay_comps import CONDITION_CODES, MARKETPLACES, EbayHttpTransport, evaluate_ebay_query
+from .ebay_comps import (
+    CONDITION_CODES,
+    MARKETPLACES,
+    EbayBrowserTransport,
+    EbayHttpTransport,
+    evaluate_ebay_query,
+)
+from .proxy_input import normalize_proxy_input, resolve_fetch_engine, resolve_profile_cap
 
 PPE_EVENT_NAME = "sold-comp-item"
 
@@ -55,9 +63,13 @@ async def main() -> None:
         only_clean_comps = bool(actor_input.get("onlyCleanComps", False))
         fee_rate_pct = max(0.0, min(50.0, float(actor_input.get("feeRatePct", 13.25))))
         target_roi_pct = max(0.0, min(200.0, float(actor_input.get("targetRoiPct", 25.0))))
-        max_concurrency = max(1, min(20, int(actor_input.get("maxConcurrency") or 4)))
-        timeout_secs = float(max(5, min(45, int(actor_input.get("timeoutSecs") or 20))))
+        fetch_engine = resolve_fetch_engine(actor_input.get("fetchEngine"))
+        default_conc = 2 if fetch_engine == "browser" else 4
+        max_concurrency = max(1, min(20, int(actor_input.get("maxConcurrency") or default_conc)))
+        timeout_secs = float(max(5, min(45, int(actor_input.get("timeoutSecs") or 25))))
         debug_raw_html = bool(actor_input.get("debugSaveRawHtml", False))
+        session_cookie = str(actor_input.get("sessionCookie") or "").strip() or None
+        max_profiles_input = actor_input.get("maxFetchProfiles")
 
         targets = _extract_targets(actor_input)
         if not targets:
@@ -65,6 +77,7 @@ async def main() -> None:
             await Actor.set_value("VALUATION_SUMMARIES", [])
             await Actor.set_value("SUMMARY", {
                 "actor_version": ACTOR_VERSION,
+                "fetch_engine": fetch_engine,
                 "queries_total": 0,
                 "items_pushed": 0,
                 "charged_events": 0,
@@ -74,39 +87,65 @@ async def main() -> None:
             return
 
         proxy_cfg = None
-        proxy_input = actor_input.get("proxyConfiguration")
-        if isinstance(proxy_input, dict) and proxy_input.get("useApifyProxy"):
+        norm_proxy, is_residential = normalize_proxy_input(actor_input.get("proxyConfiguration"))
+        if norm_proxy and (norm_proxy.get("useApifyProxy") or norm_proxy.get("proxyUrls")):
             try:
-                proxy_cfg = await Actor.create_proxy_configuration(actor_proxy_input=proxy_input)
+                proxy_cfg = await Actor.create_proxy_configuration(actor_proxy_input=norm_proxy)
             except Exception as exc:
-                Actor.log.warning(f"Proxy configuration unavailable ({exc}); falling back to direct HTTP.")
+                Actor.log.warning(f"Proxy configuration unavailable ({exc}); falling back to direct connection.")
+
+        profile_cap = resolve_profile_cap(max_profiles_input, is_residential)
 
         Actor.log.info(
-            f"ebay-sold-comps-intelligence v{ACTOR_VERSION} | targets={len(targets)} "
-            f"marketplace={marketplace} condition={condition} maxSold={max_sold_items} onlyClean={only_clean_comps}"
+            f"ebay-sold-comps-intelligence v{ACTOR_VERSION} | engine={fetch_engine} targets={len(targets)} "
+            f"marketplace={marketplace} condition={condition} maxSold={max_sold_items} "
+            f"onlyClean={only_clean_comps} residential={is_residential} profileCap={profile_cap} "
+            f"hasCookie={bool(session_cookie)}"
         )
 
         sem = asyncio.Semaphore(max_concurrency)
+        browser_launches: list[str] = []
 
         async def _worker(target_str: str, is_url: bool) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
             async with sem:
-                p_url = await proxy_cfg.new_url() if proxy_cfg is not None else None
-                transport = EbayHttpTransport(timeout_secs=timeout_secs, proxy_url=p_url)
+                sticky_sid = f"mycelia_{uuid.uuid4().hex[:12]}"
+                p_url = await proxy_cfg.new_url(session_id=sticky_sid) if proxy_cfg is not None else None
+                transport: EbayHttpTransport | EbayBrowserTransport
+                if fetch_engine == "browser":
+                    transport = EbayBrowserTransport(
+                        timeout_secs=timeout_secs,
+                        proxy_url=p_url,
+                        session_cookie=session_cookie,
+                    )
+                else:
+                    transport = EbayHttpTransport(
+                        timeout_secs=timeout_secs,
+                        proxy_url=p_url,
+                        session_cookie=session_cookie,
+                        max_profiles=profile_cap,
+                    )
                 sink: list[dict[str, Any]] = []
-                rows, val_summary = await evaluate_ebay_query(
-                    target_str,
-                    transport,
-                    is_direct_url=is_url,
-                    marketplace=marketplace,
-                    condition=condition,
-                    max_sold_items=max_sold_items,
-                    fee_rate_pct=fee_rate_pct,
-                    target_roi_pct=target_roi_pct,
-                    raw_html_sink=sink if debug_raw_html else None,
-                )
-                return rows, val_summary, sink
+                try:
+                    rows, val_summary = await evaluate_ebay_query(
+                        target_str,
+                        transport,
+                        is_direct_url=is_url,
+                        marketplace=marketplace,
+                        condition=condition,
+                        max_sold_items=max_sold_items,
+                        fee_rate_pct=fee_rate_pct,
+                        target_roi_pct=target_roi_pct,
+                        raw_html_sink=sink if debug_raw_html else None,
+                    )
+                    return rows, val_summary, sink
+                finally:
+                    if getattr(transport, "is_browser", False):
+                        browser_launches.append(f"{transport.launch_channel}@{transport.browser_version}")
+                    await transport.close()
 
         results = await asyncio.gather(*(_worker(t_str, is_u) for t_str, is_u in targets))
+        if browser_launches:
+            Actor.log.info(f"browser engine actually launched: {', '.join(sorted(set(browser_launches)))}")
 
         valuation_summaries: list[dict[str, Any]] = []
         items_pushed = 0
@@ -117,6 +156,8 @@ async def main() -> None:
         for query_idx, (rows, val_summary, sink) in enumerate(results):
             for snap_idx, snap in enumerate(sink):
                 await Actor.set_value(f"RAW_HTML_{query_idx:02d}_{snap_idx}_{snap['stage']}", {
+                    "fetch_engine": fetch_engine,
+                    "requested_url": snap.get("requested_url"),
                     "url": snap["url"],
                     "status": snap["status"],
                     "interstitial": snap["interstitial"],
@@ -145,9 +186,11 @@ async def main() -> None:
 
         run_summary = {
             "actor_version": ACTOR_VERSION,
+            "fetch_engine": fetch_engine,
             "marketplace": marketplace,
             "condition": condition,
             "only_clean_comps": only_clean_comps,
+            "residential_proxy_requested": is_residential,
             "queries_total": len(targets),
             "queries_succeeded": sum(
                 1 for s in valuation_summaries if not s.get("blocked_by_challenge") and not s.get("error")
@@ -157,10 +200,13 @@ async def main() -> None:
             "charged_events": charged_events,
             "elapsed_secs": round(time.perf_counter() - t0, 3),
         }
+        if browser_launches:
+            run_summary["browser_launches"] = sorted(set(browser_launches))
 
         await Actor.set_value("VALUATION_SUMMARIES", valuation_summaries)
         await Actor.set_value("SUMMARY", run_summary)
         Actor.log.info(
             f"Completed {len(targets)} queries in {run_summary['elapsed_secs']}s | "
-            f"items_pushed={items_pushed} charged_events={charged_events} blocked_queries={blocked_queries}"
+            f"engine={fetch_engine} items_pushed={items_pushed} charged_events={charged_events} "
+            f"blocked_queries={blocked_queries}"
         )

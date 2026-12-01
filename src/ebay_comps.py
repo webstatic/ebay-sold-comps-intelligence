@@ -538,49 +538,587 @@ def compute_query_valuation(
     }
 
 
+import email.utils
+import xml.etree.ElementTree as ET
+
+try:
+    from curl_cffi.const import CurlHttpVersion
+except Exception:
+    CurlHttpVersion = None  # type: ignore[assignment]
+
+_BASE_IS_INTERSTITIAL = is_interstitial_response
+
+
+def is_signin_redirect(url: str, raw_html: str = "") -> bool:
+    u_low = (url or "").lower()
+    if "signin.ebay." in u_low or "/ws/ebayisapi.dll?signin" in u_low:
+        return True
+    head_low = (raw_html or "")[:8000].lower()
+    if "<title>sign in or register | ebay</title>" in head_low:
+        return True
+    return False
+
+
+def is_interstitial_response(url: str, status: int, raw_html: str) -> bool:
+    if is_signin_redirect(url, raw_html):
+        return True
+    return _BASE_IS_INTERSTITIAL(url, status, raw_html)
+
+
+def _is_ebay_host(hostname: str) -> bool:
+    h = (hostname or "").lower().strip(".")
+    return h == "ebay.com" or h.endswith(".ebay.com") or ".ebay." in h or h.startswith("ebay.")
+
+
+def build_mobile_search_url(desktop_url: str) -> str:
+    sp = urllib.parse.urlsplit(desktop_url)
+    host = (sp.netloc or "www.ebay.com").lower()
+    if host.startswith("www."):
+        m_host = "m." + host[4:]
+    elif not host.startswith("m."):
+        m_host = "m." + host
+    else:
+        m_host = host
+    return urllib.parse.urlunsplit((sp.scheme or "https", m_host, sp.path or "/sch/i.html", sp.query, ""))
+
+
+def build_rss_search_url(desktop_url: str) -> str:
+    sp = urllib.parse.urlsplit(desktop_url)
+    params = dict(urllib.parse.parse_qsl(sp.query, keep_blank_values=True))
+    params["_rss"] = "1"
+    return urllib.parse.urlunsplit((sp.scheme or "https", sp.netloc, sp.path or "/sch/i.html", urllib.parse.urlencode(params), ""))
+
+
+def parse_sold_rss_xml(
+    raw_xml: str,
+    *,
+    query: str,
+    marketplace: str = "EBAY_US",
+    requested_condition: str = "ANY",
+) -> list[dict[str, Any]]:
+    """Parse eBay Search RSS XML items when _rss=1 returns valid <rss><channel><item> entries."""
+    head = (raw_xml or "").lstrip()[:1000].lower()
+    if "<rss" not in head and "<channel" not in head:
+        return []
+    try:
+        root = ET.fromstring((raw_xml or "").strip())
+    except ET.ParseError:
+        return []
+
+    _, default_currency = MARKETPLACES.get(marketplace, MARKETPLACES["EBAY_US"])
+    items: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for node in root.findall(".//item"):
+        link = (node.findtext("link") or "").strip()
+        id_match = ITEM_ID_RE.search(link)
+        if not id_match:
+            guid_txt = (node.findtext("guid") or "").strip()
+            id_match = ITEM_ID_RE.search(guid_txt)
+        item_id = id_match.group(1) if id_match else ""
+        if not item_id or item_id == "123456" or item_id in seen_ids:
+            continue
+
+        title = _clean_card_title(node.findtext("title") or "")
+        if not title or title.lower() == "shop on ebay":
+            continue
+
+        desc_html = node.findtext("description") or ""
+        desc_soup = BeautifulSoup(desc_html, "lxml") if desc_html else None
+        desc_text = desc_soup.get_text(" ", strip=True) if desc_soup else ""
+
+        sold_price: float | None = None
+        has_range = False
+        for child in node:
+            tag_low = child.tag.lower()
+            if tag_low.endswith("currentprice") or tag_low.endswith("buyitnowprice") or tag_low.endswith("price"):
+                sold_price, has_range = parse_money_amount(child.text or "")
+                if sold_price is not None:
+                    break
+        if sold_price is None and desc_text:
+            sold_price, has_range = parse_money_amount(desc_text)
+        if sold_price is None:
+            continue
+
+        shipping_price = 0.0
+        if desc_text:
+            if any(fm in desc_text.lower() for fm in FREE_SHIP_MARKERS):
+                shipping_price = 0.0
+            else:
+                ship_m = re.search(r"\+\s*([$£€]|EUR|GBP|USD|C\$|A\$)?\s*([\d.,]+)\s*(?:shipping|versand|livraison)", desc_text, re.IGNORECASE)
+                if ship_m:
+                    sp_val, _ = parse_money_amount(ship_m.group(0))
+                    if sp_val is not None:
+                        shipping_price = sp_val
+
+        pub_raw = (node.findtext("pubDate") or "").strip()
+        sold_date_raw: str | None = pub_raw or None
+        sold_date_iso: str | None = None
+        if pub_raw:
+            try:
+                sold_date_iso = email.utils.parsedate_to_datetime(pub_raw).date().isoformat()
+            except Exception:
+                _, sold_date_iso = parse_sold_date(pub_raw)
+
+        img_url = None
+        if desc_soup:
+            img_el = desc_soup.select_one("img")
+            if img_el and img_el.get("src"):
+                img_url = img_el.get("src", "").strip() or None
+
+        total_landed = _round_money(sold_price + shipping_price) if "_round_money" in globals() else round(sold_price + shipping_price, 2)
+        comp_purity, is_clean = classify_comp_purity(
+            title,
+            None,
+            query,
+            has_price_range=has_range,
+            best_offer_hidden=False,
+            requested_condition=requested_condition,
+        )
+        seen_ids.add(item_id)
+        items.append({
+            "query": query,
+            "marketplace": marketplace,
+            "currency": default_currency,
+            "item_id": item_id,
+            "title": title,
+            "item_url": link.split("?")[0] if link else f"https://{MARKETPLACES.get(marketplace, MARKETPLACES['EBAY_US'])[0]}/itm/{item_id}",
+            "image_url": img_url,
+            "condition_label": None,
+            "listing_format": "BUY_IT_NOW",
+            "sold_date_raw": sold_date_raw,
+            "sold_date_iso": sold_date_iso,
+            "sold_price": sold_price,
+            "shipping_price": shipping_price,
+            "total_landed_price": total_landed,
+            "final_price_known": True,
+            "comp_purity": comp_purity,
+            "is_clean_comp": is_clean,
+            "is_iqr_outlier": False,
+            "query_clean_median_price": None,
+            "query_sell_through_90d_pct": None,
+            "query_liquidity_grade": None,
+            "query_recommended_max_buy": None,
+            "blocked_by_challenge": False,
+            "error": None,
+        })
+    return items
+
+
 class EbayHttpTransport:
-    """Async HTTP session with standard browser TLS profiles and optional proxy support."""
+    """Persisted per-host HTTP session with homepage cookie warm-up and multi-profile rotation."""
 
-    PROFILES = ("chrome124", "safari17_0")
+    # Chrome-family first: measured 2026-12-01 (TESTLOG Session 20), residential with max_profiles=2
+    # only ever tried the two Firefox specs and still got the Akamai 403. The order decides which
+    # profiles a bandwidth-capped residential run actually reaches, so Chrome must lead.
+    PROFILE_SPECS: tuple[tuple[str, bool], ...] = (
+        ("chrome131", False),
+        ("chrome", False),
+        ("safari", False),
+        ("safari_ios", False),
+        ("edge101", False),
+        ("firefox", False),
+        ("firefox135", False),
+        ("firefox", True),
+    )
 
-    def __init__(self, *, timeout_secs: float = 20.0, proxy_url: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        timeout_secs: float = 20.0,
+        proxy_url: str | None = None,
+        session_cookie: str | None = None,
+        warm_origin: bool = True,
+        max_profiles: int | None = None,
+    ) -> None:
         self.timeout_secs = timeout_secs
         self.proxy_url = proxy_url
+        self._session_cookie = (session_cookie or "").strip() or None
+        self.warm_origin = warm_origin
+        self.max_profiles = max_profiles
+        self._sessions: dict[tuple[str, str, bool], Any] = {}
+        self._warmed: set[tuple[str, str, bool]] = set()
+        self._winning_spec: dict[str, tuple[str, bool]] = {}
 
-    async def fetch_page(self, url: str) -> PageFetchResult:
-        headers = {
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-        }
-        last_err: str | None = None
-        for idx, profile in enumerate(self.PROFILES):
+    async def close(self) -> None:
+        for sess in list(self._sessions.values()):
             try:
-                async with AsyncSession(impersonate=profile, timeout=self.timeout_secs) as session:
-                    resp = await session.get(
-                        url,
-                        headers=headers,
-                        proxies={"http": self.proxy_url, "https": self.proxy_url} if self.proxy_url else None,
-                        allow_redirects=True,
-                    )
-                    body = resp.text or ""
-                    final_url = str(resp.url or url)
-                    inter = is_interstitial_response(final_url, resp.status_code, body)
-                    if inter and idx == 0:
-                        continue
-                    return PageFetchResult(
-                        url=final_url,
-                        status=resp.status_code,
-                        body=body,
-                        interstitial=inter,
-                    )
+                await sess.close()
+            except Exception:
+                pass
+        self._sessions.clear()
+        self._warmed.clear()
+
+    def _get_or_create_session(self, host: str, profile: str, http1_only: bool) -> Any:
+        key = (host, profile, http1_only)
+        sess = self._sessions.get(key)
+        if sess is None:
+            kwargs: dict[str, Any] = {
+                "impersonate": profile,
+                "timeout": min(self.timeout_secs, 15.0),
+            }
+            if self.proxy_url:
+                kwargs["proxies"] = {"http": self.proxy_url, "https": self.proxy_url}
+            if http1_only and CurlHttpVersion is not None:
+                kwargs["http_version"] = CurlHttpVersion.V1_1
+            sess = AsyncSession(**kwargs)
+            self._sessions[key] = sess
+        return sess
+
+    async def _warm_host_if_needed(self, sess: Any, scheme: str, host: str, key: tuple[str, str, bool]) -> None:
+        if key in self._warmed:
+            return
+        self._warmed.add(key)
+        if not self.warm_origin or not _is_ebay_host(host):
+            return
+        origin_url = f"{scheme or 'https'}://{host}/"
+        req_headers: dict[str, str] = {}
+        if self._session_cookie:
+            req_headers["Cookie"] = self._session_cookie
+        try:
+            await sess.get(origin_url, headers=req_headers or None, allow_redirects=True, timeout=min(8.0, self.timeout_secs * 0.4))
+        except Exception:
+            pass
+
+    async def fetch_page(self, url: str, *, preferred_specs: tuple[tuple[str, bool], ...] | None = None) -> PageFetchResult:
+        sp = urllib.parse.urlsplit(url)
+        scheme = sp.scheme or "https"
+        host = (sp.netloc or "www.ebay.com").lower()
+        is_ebay = _is_ebay_host(host)
+
+        specs = list(preferred_specs or self.PROFILE_SPECS)
+        if host in self._winning_spec and self._winning_spec[host] in specs:
+            winner = self._winning_spec[host]
+            specs.remove(winner)
+            specs.insert(0, winner)
+        if not is_ebay:
+            specs = specs[:1]
+        elif self.max_profiles is not None and self.max_profiles > 0:
+            specs = specs[: self.max_profiles]
+
+        signin_fallback: PageFetchResult | None = None
+        last_res: PageFetchResult | None = None
+        last_err: str | None = None
+
+        for profile, http1_only in specs:
+            if http1_only and CurlHttpVersion is None:
+                continue
+            key = (host, profile, http1_only)
+            try:
+                sess = self._get_or_create_session(host, profile, http1_only)
             except Exception as exc:
-                last_err = f"{type(exc).__name__}: {exc}"
+                last_err = f"{profile}:{type(exc).__name__}"
+                continue
+
+            try:
+                await self._warm_host_if_needed(sess, scheme, host, key)
+                req_headers: dict[str, str] = {}
+                if is_ebay:
+                    req_headers["Referer"] = f"{scheme}://{host}/"
+                    if self._session_cookie:
+                        req_headers["Cookie"] = self._session_cookie
+
+                resp = await sess.get(
+                    url,
+                    headers=req_headers or None,
+                    allow_redirects=True,
+                    timeout=min(self.timeout_secs, 15.0),
+                )
+                body = resp.text or ""
+                final_url = str(resp.url or url)
+                signin_hit = is_signin_redirect(final_url, body)
+                inter = is_interstitial_response(final_url, resp.status_code, body)
+                tag = f"{profile}{'_h1' if http1_only else ''}"
+                err_tag = "signin_wall_redirect" if signin_hit else (f"blocked_{tag}" if inter else None)
+                cand = PageFetchResult(
+                    url=final_url,
+                    status=resp.status_code,
+                    body=body,
+                    interstitial=inter,
+                    error=err_tag,
+                )
+                if signin_hit and signin_fallback is None:
+                    signin_fallback = cand
+                last_res = cand
+                if not inter and 200 <= resp.status_code < 400 and body:
+                    self._winning_spec[host] = (profile, http1_only)
+                    return cand
+            except Exception as exc:
+                last_err = f"{profile}:{type(exc).__name__}: {exc}"
+                continue
+
+        if signin_fallback is not None:
+            return signin_fallback
+        if last_res is not None:
+            return last_res
         return PageFetchResult(url=url, status=0, body="", interstitial=False, error=last_err or "request_failed")
+
+
+def chrome_user_agent(browser_version: str) -> str:
+    """Return a Windows UA string matching the major version of the browser that actually launched.
+
+    Akamai reads `navigator.userAgentData` (client hints) next to the UA string, so hard-coding
+    `Chrome/131` while Chromium reports `153.x` is a self-contradiction the sensor can score.
+    """
+    match = re.search(r"\d+", str(browser_version or ""))
+    major = match.group(0) if match else "131"
+    return (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        f"Chrome/{major}.0.0.0 Safari/537.36"
+    )
+
+
+class EbayBrowserTransport:
+    """Single-attempt headless transport with static-media blocking for bandwidth control.
+
+    Measured 2026-12-02 (TESTLOG Session 21): Playwright's default `headless=True` launches the
+    **chromium headless shell**, and eBay's /sch/ sensor rejects it with the same 403 page as raw HTTP.
+    Launching branded Chrome instead (`channel="chrome"`) changed the failure mode from 403 to a real
+    signin soft-gate, so branded Chrome is tried first and the shell is only a fallback.
+    """
+
+    is_browser: bool = True
+    BLOCKED_RESOURCE_TYPES = frozenset({"image", "media", "font"})
+    RESULT_READY_SELECTOR = "ul.srp-results, div.srp-river-results, li.s-item, div.s-card, #signin-form"
+    # "chrome" = branded Google Chrome (needs `playwright install chrome` in the image), None = bundled chromium.
+    CHANNEL_CANDIDATES = ("chrome", None)
+
+    def __init__(
+        self,
+        *,
+        timeout_secs: float = 25.0,
+        proxy_url: str | None = None,
+        session_cookie: str | None = None,
+        warm_origin: bool = True,
+    ) -> None:
+        from .proxy_input import format_browser_proxy
+
+        self.timeout_secs = timeout_secs
+        self.proxy_url = proxy_url
+        self._pw_proxy = format_browser_proxy(proxy_url)
+        self._session_cookie = (session_cookie or "").strip() or None
+        self.warm_origin = warm_origin
+        self.launch_channel: str | None = None
+        self.browser_version: str = ""
+        self._diag: dict[str, Any] = {"responses": [], "failures": [], "aborted": 0}
+        self._pw: Any = None
+        self._browser: Any = None
+        self._context: Any = None
+        self._page: Any = None
+        self._warmed_hosts: set[str] = set()
+
+    async def _launch(self) -> Any:
+        """Launch branded Chrome when present, else the bundled chromium; record what actually started."""
+        last_exc: Exception | None = None
+        for channel in self.CHANNEL_CANDIDATES:
+            launch_kwargs: dict[str, Any] = {
+                "headless": True,
+                "args": [
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-blink-features=AutomationControlled",
+                ],
+            }
+            if channel:
+                launch_kwargs["channel"] = channel
+            if self._pw_proxy:
+                launch_kwargs["proxy"] = self._pw_proxy
+            try:
+                browser = await self._pw.chromium.launch(**launch_kwargs)
+            except Exception as exc:  # channel missing from the image -> try the next candidate
+                last_exc = exc
+                continue
+            self.launch_channel = channel
+            self.browser_version = browser.version
+            return browser
+        raise RuntimeError(f"no usable chromium channel (tried {list(self.CHANNEL_CANDIDATES)}): {last_exc}")
+
+    async def _ensure_page(self, target_host: str) -> Any:
+        if self._page is not None:
+            return self._page
+        from playwright.async_api import async_playwright
+
+        self._pw = await async_playwright().start()
+        self._browser = await self._launch()
+        self._context = await self._browser.new_context(
+            viewport={"width": 1366, "height": 768},
+            locale="en-US",
+            timezone_id="America/New_York",
+            user_agent=chrome_user_agent(self.browser_version),
+        )
+        await self._context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+        )
+        if self._session_cookie and _is_ebay_host(target_host):
+            cookie_domain = "." + target_host.removeprefix("www.").removeprefix("m.")
+            parsed_cookies = []
+            for part in self._session_cookie.split(";"):
+                if "=" in part:
+                    k, _, v = part.strip().partition("=")
+                    if k and v:
+                        parsed_cookies.append({"name": k.strip(), "value": v.strip(), "domain": cookie_domain, "path": "/"})
+            if parsed_cookies:
+                try:
+                    await self._context.add_cookies(parsed_cookies)
+                except Exception:
+                    pass
+
+        self._page = await self._context.new_page()
+        self._attach_diagnostics(self._page)
+
+        async def _route_filter(route: Any) -> None:
+            if route.request.resource_type in self.BLOCKED_RESOURCE_TYPES:
+                self._diag["aborted"] += 1
+                await route.abort()
+            else:
+                await route.continue_()
+
+        await self._page.route("**/*", _route_filter)
+        return self._page
+
+    async def close(self) -> None:
+        for obj, method in (
+            (self._page, "close"),
+            (self._context, "close"),
+            (self._browser, "close"),
+            (self._pw, "stop"),
+        ):
+            if obj is not None:
+                try:
+                    await getattr(obj, method)()
+                except Exception:
+                    pass
+        self._page = self._context = self._browser = self._pw = None
+        self._warmed_hosts.clear()
+
+    async def _drop_page(self) -> None:
+        """Close only the page. An aborted navigation poisons it, and the next goto would report
+        'interrupted by another navigation' instead of the real upstream answer."""
+        if self._page is not None:
+            try:
+                await self._page.close()
+            except Exception:
+                pass
+        self._page = None
+        self._diag = {"responses": [], "failures": [], "aborted": 0}
+
+    def _attach_diagnostics(self, page: Any) -> None:
+        """Record every response and failed request the browser sees.
+
+        Without this, a navigation that dies is only reported as `chrome-error://chromewebdata/`, which
+        cannot be told apart from a proxy reset, an eBay reset or a blocked subresource.
+        """
+        self._diag: dict[str, Any] = {"responses": [], "failures": [], "aborted": 0}
+
+        def _on_response(resp: Any) -> None:
+            try:
+                self._diag["responses"].append([resp.status, (resp.url or "")[:110]])
+            except Exception:
+                pass
+
+        def _on_request_failed(request: Any) -> None:
+            try:
+                failure = request.failure
+                self._diag["failures"].append(
+                    f"{request.resource_type}:{failure or '?'}:{(request.url or '')[:90]}"
+                )
+            except Exception:
+                pass
+
+        page.on("response", _on_response)
+        page.on("requestfailed", _on_request_failed)
+
+    def _diag_tail(self, limit: int = 8) -> str:
+        responses = self._diag.get("responses", [])[-limit:]
+        failures = self._diag.get("failures", [])[-limit:]
+        return (f"responses={responses} failures={failures} aborted_static={self._diag.get('aborted')}")
+
+    async def fetch_page(self, url: str, *, preferred_specs: Any = None) -> PageFetchResult:
+        """One navigation per page. A network-level navigation failure (not an HTTP answer) gets exactly
+        one re-attempt on a fresh page, because Playwright reports aborted navigations as
+        `chrome-error://chromewebdata/` and then poisons the page for all later requests.
+        """
+        first = await self._fetch_once(url)
+        if first.status == 0 and (first.error or "").startswith("browser:"):
+            await self._drop_page()
+            second = await self._fetch_once(url)
+            second.error = (second.error or "") if second.status == 0 else second.error
+            return second if second.status != 0 or not second.interstitial else first
+        return first
+
+    async def _fetch_once(self, url: str) -> PageFetchResult:
+        sp = urllib.parse.urlsplit(url)
+        scheme = sp.scheme or "https"
+        host = (sp.netloc or "www.ebay.com").lower()
+        nav_timeout_ms = int(min(max(self.timeout_secs, 8.0), 35.0) * 1000)
+
+        try:
+            page = await self._ensure_page(host)
+            if self.warm_origin and _is_ebay_host(host) and host not in self._warmed_hosts:
+                self._warmed_hosts.add(host)
+                try:
+                    await page.goto(f"{scheme}://{host}/", wait_until="domcontentloaded", timeout=min(15000, nav_timeout_ms))
+                    await page.wait_for_timeout(900)
+                except Exception:
+                    pass
+
+            resp = await page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
+            status = resp.status if resp is not None else 200
+
+            if _is_ebay_host(host):
+                try:
+                    await page.wait_for_selector(self.RESULT_READY_SELECTOR, timeout=6000)
+                except Exception:
+                    await page.wait_for_timeout(1200)
+
+            body = await page.content()
+            final_url = page.url or url
+
+            # If Akamai served the 403 sensor stub on first navigation, give the sensor beacon 1 reload.
+            if _is_ebay_host(host) and status == 403 and "error page" in body[:4000].lower():
+                await page.wait_for_timeout(1500)
+                resp2 = await page.reload(wait_until="domcontentloaded", timeout=min(15000, nav_timeout_ms))
+                if resp2 is not None:
+                    status = resp2.status
+                try:
+                    await page.wait_for_selector(self.RESULT_READY_SELECTOR, timeout=5000)
+                except Exception:
+                    pass
+                body = await page.content()
+                final_url = page.url or url
+
+            if not _is_ebay_host(host) and "<pre>" in body[:256].lower():
+                pre_soup = BeautifulSoup(body, "lxml")
+                pre_el = pre_soup.select_one("pre")
+                if pre_el:
+                    body = pre_el.get_text()
+
+            signin_hit = is_signin_redirect(final_url, body)
+            inter = is_interstitial_response(final_url, status, body)
+            channel_tag = "chrome" if self.launch_channel == "chrome" else "chromium"
+            err_tag = "signin_wall_redirect" if signin_hit else (
+                f"blocked_browser_{channel_tag}" if inter else None
+            )
+            return PageFetchResult(
+                url=final_url,
+                status=status,
+                body=body,
+                interstitial=inter,
+                error=err_tag,
+            )
+        except Exception as exc:
+            return PageFetchResult(
+                url=url,
+                status=0,
+                body="",
+                interstitial=False,
+                error=f"browser:{type(exc).__name__}: {exc} | {self._diag_tail()}",
+            )
 
 
 async def evaluate_ebay_query(
     query_or_url: str,
-    transport: EbayHttpTransport,
+    transport: EbayHttpTransport | EbayBrowserTransport,
     *,
     is_direct_url: bool = False,
     marketplace: str = "EBAY_US",
@@ -617,15 +1155,11 @@ async def evaluate_ebay_query(
         is_direct_url=is_direct_url,
     )
 
-    sold_res, active_res = await asyncio.gather(
-        transport.fetch_page(sold_p1_url),
-        transport.fetch_page(active_url),
-    )
-
-    if raw_html_sink is not None:
-        for stage, res in (("sold_p1", sold_res), ("active_p1", active_res)):
+    def _record_raw(stage: str, requested_url: str, res: PageFetchResult) -> None:
+        if raw_html_sink is not None:
             raw_html_sink.append({
                 "stage": stage,
+                "requested_url": requested_url,
                 "url": res.url,
                 "status": res.status,
                 "interstitial": res.interstitial,
@@ -633,7 +1167,45 @@ async def evaluate_ebay_query(
                 "html": (res.body or "")[:400_000],
             })
 
+    sold_res = await transport.fetch_page(sold_p1_url)
+    _record_raw("sold_p1", sold_p1_url, sold_res)
+
+    used_rss = False
+    active_sold_base_url = sold_p1_url
+
+    is_browser_mode = bool(getattr(transport, "is_browser", False))
+    if not is_browser_mode and (sold_res.interstitial or sold_res.error or sold_res.status >= 400) and _is_ebay_host(urllib.parse.urlsplit(sold_p1_url).hostname or ""):
+        mobile_url = build_mobile_search_url(sold_p1_url)
+        if mobile_url != sold_p1_url:
+            mob_res = await transport.fetch_page(
+                mobile_url,
+                preferred_specs=(("safari_ios", False), ("firefox", False), ("chrome", False)),
+            )
+            _record_raw("sold_p1_mobile", mobile_url, mob_res)
+            if not mob_res.interstitial and 200 <= mob_res.status < 400 and mob_res.body:
+                sold_res = mob_res
+                active_sold_base_url = mobile_url
+
+        if sold_res.interstitial or sold_res.error or sold_res.status >= 400:
+            rss_url = build_rss_search_url(sold_p1_url)
+            rss_res = await transport.fetch_page(rss_url)
+            _record_raw("sold_p1_rss", rss_url, rss_res)
+            if not rss_res.interstitial and 200 <= rss_res.status < 400 and rss_res.body:
+                rss_rows = parse_sold_rss_xml(
+                    rss_res.body,
+                    query=label,
+                    marketplace=marketplace,
+                    requested_condition=condition,
+                )
+                if rss_rows:
+                    sold_res = rss_res
+                    used_rss = True
+
+    active_res = await transport.fetch_page(active_url)
+    _record_raw("active_p1", active_url, active_res)
+
     if sold_res.interstitial:
+        block_reason = "signin_wall_redirect" if sold_res.error == "signin_wall_redirect" else "blocked_by_challenge"
         summary = compute_query_valuation(
             [],
             query=label,
@@ -641,7 +1213,7 @@ async def evaluate_ebay_query(
             fee_rate_pct=fee_rate_pct,
             target_roi_pct=target_roi_pct,
             blocked_by_challenge=True,
-            error="blocked_by_challenge",
+            error=block_reason,
         )
         return [], summary
 
@@ -658,23 +1230,31 @@ async def evaluate_ebay_query(
         )
         return [], summary
 
-    collected = parse_sold_listings_html(
-        sold_res.body,
-        query=label,
-        marketplace=marketplace,
-        requested_condition=condition,
-    )
+    if used_rss:
+        collected = parse_sold_rss_xml(
+            sold_res.body,
+            query=label,
+            marketplace=marketplace,
+            requested_condition=condition,
+        )
+    else:
+        collected = parse_sold_listings_html(
+            sold_res.body,
+            query=label,
+            marketplace=marketplace,
+            requested_condition=condition,
+        )
 
     page_num = 2
-    while len(collected) < max_sold_items and len(collected) >= 40 and page_num <= 3:
+    while not used_rss and len(collected) < max_sold_items and len(collected) >= 40 and page_num <= 3:
         next_url = build_search_url(
-            query_or_url,
+            active_sold_base_url if is_direct_url or active_sold_base_url != sold_p1_url else query_or_url,
             marketplace=marketplace,
             condition=condition,
             sold=True,
             page=page_num,
             items_per_page=per_page,
-            is_direct_url=is_direct_url,
+            is_direct_url=(is_direct_url or active_sold_base_url != sold_p1_url),
         )
         next_res = await transport.fetch_page(next_url)
         if next_res.interstitial or next_res.error or not next_res.body:
