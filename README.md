@@ -38,44 +38,38 @@ Money rounding is explicit **ROUND_HALF_UP** (`src/ebay_comps.py::_round_money`)
 
 ## Measured status — read before the first run
 
-- **10 offline tests, deterministic.** The parser contract is pinned by
+- **16 offline tests, deterministic.** The parser contract is pinned by
   [`tests/fixtures/ebay_sold_search_sample_us.html`](tests/fixtures/ebay_sold_search_sample_us.html)
   (modern `s-card` sold DOM) and
   [`tests/fixtures/ebay_sch_403_errorpage_live_2026-12-01.html`](tests/fixtures/ebay_sch_403_errorpage_live_2026-12-01.html)
   — a **real response captured from a cloud run**, not a hand-written mock.
-- **eBay's edge refused every route we could reach.** `/sch/` (and even `https://www.ebay.com/`)
-  answered `403 "Error Page | eBay"` (Akamai `reference-id`, ~1.9 KB) from: a residential ISP exit
-  (`182.52.237.99`, `AS23969 TOT`, Thailand — so this is **not** a datacenter-only rule), Apify cloud
-  without a proxy, the Apify Proxy pool at `BASIC`/`EXTENDED`/`RESIDENTIAL` (every measured exit was a
-  datacenter range: `AS49532 Eonix` Frankfurt, `AS36352 ColoCrossing` Los Angeles/Dallas,
-  `AS264850 TODAS LAS REDES` New York), eBay **UK and DE** hosts (identical refusal), and a third-party
-  US server-side reader, which forwarded the same 403. `https://ipinfo.io/json` through the *same* proxy
-  returns `200`, so the proxy path works and eBay is refusing something about how we look.
-  Two traps: `proxyConfiguration.proxyCountries` pining is **not honoured** (a `GB`-pinned run exited in
-  the US), and asking for `RESIDENTIAL` on an account where it is not enabled produces **no error** — it
-  just uses the datacenter pool. Verify the exit ASN, never the tier name.
-
-- **What we then tried in code (`0.2`), and what it proved.** The theory was that the refusal was a
-  request-shape problem, so the transport grew a persisted per-host session with a homepage cookie
-  warm-up, an 8-profile TLS matrix including an explicit HTTP/1.1 fallback, and a `m.ebay.com` → `_rss=1`
-  URL ladder with a real RSS parser. **It was not a request-shape problem:** the byte-identical 1,896 B
-  Akamai page came back from every profile, with cookies, over HTTP/1.1, on `m.ebay.com` and as `_rss=1`.
-  That makes egress the only variable, so we are not going to re-rotate fingerprints here. A blocked run
-  now takes ~15 s instead of ~1.5 s and still costs `$0`.
-- **Error vocabulary you will actually see:** `error` is one of `blocked_by_challenge`,
-  `blocked_<profile>` (e.g. `blocked_firefox_h1`) or `signin_wall_redirect`. Only the last one means you
-  got past Akamai and eBay wants a signed-in session — in that case pass the optional `sessionCookie`
-  input. It has never been observed from our egress, so treat it as a hypothesis, not a fact.
-- **Do not plan on eBay's official API for sold data.** eBay decommissioned the entire Finding API —
-  including `findCompletedItems`, the only call that returned sold items — on 2025-02-05
-  (<https://developer.ebay.com/devzone/finding/callref/findCompletedItems.html>). Browse returns active
-  listings only, and `Marketplace Insights` (the sold-history API) is eligibility-restricted. Scraping with
-  the right egress is the only sold-comps path this Actor has.
-- **Shipped behaviour today:** a live query returns `SUCCEEDED` in ~15 s on Actor `0.2` (was ~1.3–3.6 s on `0.1.x`) with
-  `blocked_by_challenge: true`, `0` rows and `$0` charged. Real rows need an egress eBay accepts; a
-  **US/UK residential exit is the one configuration still untested.** That is an upstream access property,
-  not a parser bug — and the 403 body contains no `s-card` markup, so nothing can be invented from it,
-  which is precisely what the fixture test asserts.
+- **Where eBay blocks us, measured precisely.** `403 "Error Page | eBay"` (Akamai `reference-id`, ~1.9 KB)
+  is returned to **every `/sch/` path and every URL carrying `LH_Sold=1`**. From the same session and IP,
+  `https://www.ebay.com/` returns **`200`** (400 KB of real `s-card` markup) and `/itm/...` returns a served
+  **`404`** — so the rule is endpoint-specific (search listings + the completed/sold filter), not "all of eBay".
+- **What has already been ruled out, with measurements.** Egress: the free proxy pool (datacenter
+  `AS49532`/`AS264850`/`AS36352`), a Thai ISP exit, and **US residential** (`AS7922 Comcast`, Frontier).
+  Residential is *not* the unlock: from it `/` returns `200` and `/sch/` still returns the same `403`.
+  Profiles: Chrome **and** Firefox fail identically. Cookies: the same-session warm-up fetches `/` with
+  `200` first, so the search request carries fresh first-party cookies anyway. Also ruled out: HTTP/1.1 vs
+  HTTP/2, `m.ebay.com`, `&_rss=1`, `/sch/ebay.ajax`. The 403 page ships an Akamai **bot-sensor script** —
+  it expects JavaScript.
+- **Proxy keys.** Apify honours `apifyProxyGroups` / `apifyProxyCountry` only; `proxyCountries`, `groups`
+  and friends are silently ignored and hand back the datacenter pool **with no error**. Residential is
+  accepted on the free tier (billed per GB). The Actor keeps the free pool as its default so you are not
+  billed bandwidth for a `0`-row result, and `maxFetchProfiles` caps how many profiles a run tries
+  (2 on residential).
+- **Error vocabulary you will actually see:** `blocked_by_challenge`, `blocked_<profile>`
+  (e.g. `blocked_chrome`) or `signin_wall_redirect`. Only the last one means eBay asked for a signed-in
+  session — then pass the optional `sessionCookie` input. It has never been observed in the field.
+- **No eBay API for sold data.** The Finding API - `findCompletedItems`, the only sold-items call - was
+  decommissioned on 2025-02-05
+  (<https://developer.ebay.com/devzone/finding/callref/findCompletedItems.html>); Browse returns active
+  listings only, and `Marketplace Insights` is eligibility-restricted.
+- **Shipped behaviour today:** a live query returns `SUCCEEDED` in ~8.6 s with `blocked_by_challenge: true`,
+  `0` rows and `$0` charged. That is an upstream bot-management property, not a parser bug — the 403 body
+  contains no `s-card` markup, so nothing can be invented from it, which is precisely what the fixture test
+  asserts.
 
 ## Quick start
 
